@@ -11,7 +11,7 @@ for the normative rules this runtime implements and tests against.
 
 ## Status
 
-Experimental, version 0.1.0, `0.x`. This is not a production, formal
+Experimental, version 0.2.0, `0.x`. This is not a production, formal
 conformance, interoperability or security claim, and there is no implied
 feature parity with the Python runtime. It targets specification revision
 `draft2.2` and self-reports 74/2/2/0 (pass/not applicable/not executable/
@@ -19,17 +19,21 @@ fail) against the staged Core conformance suite for that revision; see the
 conformance adapter below to reproduce that result yourself. The suite's own
 claim text for that run:
 
-> governed-objects-go 0.1.0 passes the Governed Objects Conformance Suite
-> 0.1.0 for v0alpha1 draft2.2 Core (self-attested; not certified). Not
-> executed by suite 0.1.0: D22-CON-001, D22-CS4-003. Conditional capabilities
+> governed-objects-go 0.2.0 passes the Governed Objects Conformance Suite
+> 0.2.0 for v0alpha1 draft2.2 Core (self-attested; not certified). Not
+> executed by suite 0.2.0: D22-CON-001, D22-CS4-003. Conditional capabilities
 > claimed: governance_reconfiguration, mutable_objects, relationship_add,
 > relationship_remove, replay, restart, restoration,
 > semantic_portability_view, type_version_exposed, unconditional_mutation.
 
+The `restart` capability covers exactly this: the adapter rebuilds the runtime
+in-process over the surviving in-memory store. It does not show process or disk
+durability.
+
 ## Install
 
 ```sh
-go get github.com/governedobjects/governed-objects-go@v0.1.0
+go get github.com/governedobjects/governed-objects-go@v0.2.0
 ```
 
 ```go
@@ -62,8 +66,10 @@ import (
 
 func main() {
 	s := store.NewMemoryStore()
-	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor][]auth.Capability{
-		"writer": {auth.CapCreate, auth.CapRead},
+	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor]auth.Grants{
+		"writer": {ByType: map[core.TypeIdentity][]auth.Capability{
+			"example.widget": {auth.CapCreate, auth.CapRead},
+		}},
 	}))
 
 	widget := types.PortableType{
@@ -92,7 +98,15 @@ func main() {
 ```
 
 `NewGrantAuthorizer` denies every actor not listed; there is no built-in
-default grant.
+default grant. Capabilities listed under `ByType` apply to that Type Identity
+only. Granting across every type is written explicitly as `AllTypes`, which is
+also the only way to grant a request that names no type, such as import.
+
+An accepted mutation returns the object record only to an actor that may read
+it; other actors receive the outcome, with the Object Version, and a nil record.
+A type with a lifecycle creates objects in `InitialState`, or in the first of
+`LifecycleStates` when that is empty. A non-empty `RelationshipTypes` list
+limits which relationship types can be added.
 
 ## Running the tests and the conformance adapter
 

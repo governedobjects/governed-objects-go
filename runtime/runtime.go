@@ -37,6 +37,7 @@ const (
 	reasonExpectedCreate  = "expected create action"
 	reasonRelationshipSrc = "relationship source must match object"
 	reasonRelationshipReq = "relationship requires type and target"
+	reasonRelationshipTyp = "relationship type is not declared for the object type"
 	reasonInvalid         = "invalid request"
 	reasonRefused         = "refused"
 )
@@ -59,18 +60,34 @@ func snapshotContext(ctx core.OperationContext) core.OperationContext {
 	return ctx
 }
 
-// Exact support must precede type-ID permission when deciding disclosure.
-// Accepted writer-without-read results retain the existing contract.
-func (r *Runtime) disclose(ctx core.OperationContext, id core.CanonicalIdentity, out core.Outcome, obj *store.ObjectRecord) (core.Outcome, *store.ObjectRecord) {
-	if out.Kind == core.OutcomeAccepted {
-		return out, obj.Clone()
+// readView is the single definition of the record an actor may be given. Read
+// and every mutation result go through it. Exact support must precede type-ID
+// permission when deciding disclosure.
+func (r *Runtime) readView(actor core.Actor, obj *store.ObjectRecord) (*store.ObjectRecord, bool) {
+	allowed := r.authorizer.Allowed(actor, core.ActionRead, obj.TypeIdentity)
+	_, _, supported := r.resolveType(types.Binding{Identity: obj.TypeIdentity, Version: obj.TypeVersion})
+	if !allowed || !supported {
+		return nil, false
 	}
+	return obj.Clone(), true
+}
+
+// disclose shapes a mutation result. An accepted result carries the record only
+// when the actor could Read it; otherwise it carries the outcome, including the
+// Object Version, alone.
+func (r *Runtime) disclose(ctx core.OperationContext, id core.CanonicalIdentity, out core.Outcome, obj *store.ObjectRecord) (core.Outcome, *store.ObjectRecord) {
 	target, exists := r.store.Get(id)
+	if out.Kind == core.OutcomeAccepted {
+		if !exists {
+			return out, nil
+		}
+		view, _ := r.readView(ctx.Actor, target)
+		return out, view
+	}
 	if !exists {
 		return out, obj.Clone()
 	}
-	_, _, supported := r.resolveType(types.Binding{Identity: target.TypeIdentity, Version: target.TypeVersion})
-	if supported && r.authorizer.Allowed(ctx.Actor, core.ActionRead, target.TypeIdentity) {
+	if _, readable := r.readView(ctx.Actor, target); readable {
 		return out, obj.Clone()
 	}
 	reason := out.Reason
@@ -96,13 +113,12 @@ func (r *Runtime) Read(ctx core.OperationContext, id core.CanonicalIdentity) (co
 	if !ok {
 		return core.Invalid(reasonNotFound, 0), nil
 	}
-	allowed := r.authorizer.Allowed(ctx.Actor, core.ActionRead, obj.TypeIdentity)
-	_, _, supported := r.resolveType(types.Binding{Identity: obj.TypeIdentity, Version: obj.TypeVersion})
-	if !allowed || !supported {
+	view, readable := r.readView(ctx.Actor, obj)
+	if !readable {
 		r.audit(id, "denied_read", reasonUnauthorized)
 		return core.Denied(reasonUnauthorized, 0), nil
 	}
-	return core.Accepted(obj.ObjectVersion), obj.Clone()
+	return core.Accepted(view.ObjectVersion), view
 }
 
 // target checks method-routed authority before protected support/state/token
@@ -159,6 +175,12 @@ func (r *Runtime) relationship(ctx core.OperationContext, id core.CanonicalIdent
 	}
 	if rel.Type == "" || rel.Target == "" {
 		return core.Invalid(reasonRelationshipReq, obj.ObjectVersion), obj
+	}
+	if add {
+		t, _, _ := r.resolveType(types.Binding{Identity: obj.TypeIdentity, Version: obj.TypeVersion})
+		if !t.RelationshipTypeAllowed(rel.Type) {
+			return core.Invalid(reasonRelationshipTyp, obj.ObjectVersion), obj
+		}
 	}
 	idx := relationshipIndex(obj.Relationships, rel.Type, rel.Target)
 	if (add && idx >= 0) || (!add && idx < 0) {

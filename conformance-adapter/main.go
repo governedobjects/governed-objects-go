@@ -110,8 +110,10 @@ type session struct {
 	fxSHA   string
 }
 
-func (s *session) grants() map[core.Actor][]auth.Capability {
-	out := map[core.Actor][]auth.Capability{}
+// grants gives each fixture actor its permissions across all types: the suite's
+// actor permissions are not scoped by type.
+func (s *session) grants() map[core.Actor]auth.Grants {
+	out := map[core.Actor]auth.Grants{}
 	if s.fx == nil {
 		return out
 	}
@@ -123,14 +125,16 @@ func (s *session) grants() map[core.Actor][]auth.Capability {
 		for _, p := range perms {
 			caps = append(caps, permissionCapability[p])
 		}
-		out[core.Actor(actor)] = caps
+		out[core.Actor(actor)] = auth.Grants{AllTypes: caps}
 	}
 	return out
 }
 
 // start builds a Runtime over the session store. Runtime-local configuration
 // (grants, portable types, governance references) is supplied again on every
-// start from the suite's fixture definitions; the store survives a restart.
+// start from the suite's fixture definitions. The restart claim covers exactly
+// this: the Runtime is rebuilt in-process over the surviving in-memory store. It
+// does not show process or disk durability.
 func (s *session) start() error {
 	s.rt = runtime.NewRuntime(s.st, auth.NewGrantAuthorizer(s.grants()))
 	if s.fx == nil {

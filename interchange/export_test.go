@@ -22,7 +22,7 @@ func ctx(action core.Action) core.OperationContext {
 func destination(t *testing.T, custom *types.Behavior) (*runtime.Runtime, *store.MemoryStore) {
 	t.Helper()
 	s := store.NewMemoryStore()
-	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor][]auth.Capability{"operator": {auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship, auth.CapImport}}))
+	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor]auth.Grants{"operator": {AllTypes: []auth.Capability{auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship, auth.CapImport}}}))
 	p, b := testtypes.Probe()
 	m, mb := testtypes.Marker()
 	if custom != nil {

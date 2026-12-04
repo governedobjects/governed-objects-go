@@ -36,7 +36,7 @@ func history(t *testing.T) ([]events.CanonicalEvent, resolver) {
 	t.Helper()
 	p, b := testtypes.Probe()
 	s := store.NewMemoryStore()
-	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor][]auth.Capability{"issuer": {auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship}}))
+	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor]auth.Grants{"issuer": {AllTypes: []auth.Capability{auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship}}}))
 	if r.RegisterType(p, b) != nil {
 		t.Fatal("register")
 	}

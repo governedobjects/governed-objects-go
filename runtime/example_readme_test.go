@@ -17,8 +17,10 @@ import (
 // accurate; go test verifies the printed Output.
 func ExampleRuntime_readme() {
 	s := store.NewMemoryStore()
-	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor][]auth.Capability{
-		"writer": {auth.CapCreate, auth.CapRead},
+	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor]auth.Grants{
+		"writer": {ByType: map[core.TypeIdentity][]auth.Capability{
+			"example.widget": {auth.CapCreate, auth.CapRead},
+		}},
 	}))
 
 	widget := types.PortableType{

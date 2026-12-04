@@ -34,9 +34,9 @@ func context(a core.Actor, action core.Action, expected ...int64) core.Operation
 func setup(t *testing.T) (*runtime.Runtime, *store.MemoryStore, types.Binding, types.Binding) {
 	t.Helper()
 	s := store.NewMemoryStore()
-	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor][]auth.Capability{
-		"operator": {auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship, auth.CapImport},
-		"observer": {auth.CapRead}, "blind-writer": {auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship},
+	r := runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor]auth.Grants{
+		"operator": {AllTypes: []auth.Capability{auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship, auth.CapImport}},
+		"observer": {AllTypes: []auth.Capability{auth.CapRead}}, "blind-writer": {AllTypes: []auth.Capability{auth.CapUpdate, auth.CapTransition, auth.CapAddRelationship, auth.CapRemoveRelationship}},
 	}))
 	p, pb := testtypes.Probe()
 	m, mb := testtypes.Marker()
@@ -230,7 +230,7 @@ func TestUnsupportedReadAndSharedDisclosureFailClosed(t *testing.T) {
 	if out.Kind != core.OutcomeConflict || out.Version != 1 || obj == nil {
 		t.Fatal("supported diagnostics changed")
 	}
-	out, obj = runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor][]auth.Capability{"requester": {auth.CapRead}})).Read(context("requester", core.ActionRead), "frame")
+	out, obj = runtime.NewRuntime(s, auth.NewGrantAuthorizer(map[core.Actor]auth.Grants{"requester": {AllTypes: []auth.Capability{auth.CapRead}}})).Read(context("requester", core.ActionRead), "frame")
 	if out != denied || obj != nil {
 		t.Fatal("missing definition disclosed")
 	}

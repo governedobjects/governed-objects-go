@@ -143,6 +143,7 @@ func (t fixtureType) portable(id string) types.PortableType {
 		Version:           core.TypeVersion(t.Version),
 		Fields:            fields,
 		LifecycleStates:   t.Lifecycle.States,
+		InitialState:      t.Lifecycle.Initial,
 		Transitions:       t.Lifecycle.Transitions,
 		RelationshipTypes: t.Relationships,
 		Actions:           actions,

@@ -113,6 +113,9 @@ func (r *Runtime) createObject(ctx core.OperationContext, id core.CanonicalIdent
 	if err := statefold.ValidateState(t, b, state); err != nil {
 		return core.Invalid(err.Error(), 0), nil
 	}
+	if lc := t.LifecycleField(); lc != "" && state[lc] != t.CreationState() {
+		return core.Invalid(fmt.Sprintf("field %q must be the initial lifecycle state %q on create", lc, t.CreationState()), 0), nil
+	}
 	if err := b.ValidateCreate(maps.Clone(state)); err != nil {
 		return core.Invalid(err.Error(), 0), nil
 	}

@@ -45,7 +45,7 @@ type r3bFixture struct {
 func r3bNew(t *testing.T, pairs []interchange.Binding) r3bFixture {
 	t.Helper()
 	s := store.NewMemoryStore()
-	a := &r3bPolicy{base: auth.NewGrantAuthorizer(map[core.Actor][]auth.Capability{"owner": {auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapAddRelationship, auth.CapImport}})}
+	a := &r3bPolicy{base: auth.NewGrantAuthorizer(map[core.Actor]auth.Grants{"owner": {AllTypes: []auth.Capability{auth.CapCreate, auth.CapRead, auth.CapUpdate, auth.CapAddRelationship, auth.CapImport}}})}
 	r := runtime.NewRuntime(s, a)
 	hooks := new(int)
 	f := r3bFixture{r: r, s: s, a: a, hooks: hooks}

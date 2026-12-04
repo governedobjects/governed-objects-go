@@ -53,10 +53,13 @@ type Binding struct {
 // flat map of string fields; the lifecycle field (if any) holds the
 // lifecycle state.
 type PortableType struct {
-	Identity          core.TypeIdentity
-	Version           core.TypeVersion
-	Fields            map[string]FieldKind
-	LifecycleStates   []string
+	Identity        core.TypeIdentity
+	Version         core.TypeVersion
+	Fields          map[string]FieldKind
+	LifecycleStates []string
+	// InitialState is the lifecycle state every created object starts in. When
+	// empty, the first entry of LifecycleStates is the initial state.
+	InitialState      string
 	Transitions       [][2]string
 	RelationshipTypes []string
 	Actions           map[string]PortableAction
@@ -65,6 +68,25 @@ type PortableType struct {
 var decimalPattern = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 
 func (t PortableType) Binding() Binding { return Binding{t.Identity, t.Version} }
+
+// CreationState returns the lifecycle state every created object starts in:
+// InitialState, or the first declared lifecycle state when that is empty. It
+// returns "" when no lifecycle states are declared.
+func (t PortableType) CreationState() string {
+	if t.InitialState != "" {
+		return t.InitialState
+	}
+	if len(t.LifecycleStates) > 0 {
+		return t.LifecycleStates[0]
+	}
+	return ""
+}
+
+// RelationshipTypeAllowed reports whether a relationship of this type may be
+// added to an object of t. An empty RelationshipTypes list restricts nothing.
+func (t PortableType) RelationshipTypeAllowed(name core.RelationshipType) bool {
+	return len(t.RelationshipTypes) == 0 || slices.Contains(t.RelationshipTypes, string(name))
+}
 
 // Clone returns a copy of t sharing no map or slice with it.
 func (t PortableType) Clone() PortableType {
@@ -114,6 +136,9 @@ func (t PortableType) Validate() error {
 	}
 	if lifecycleFields == 0 && (len(t.LifecycleStates) > 0 || len(t.Transitions) > 0) {
 		return fmt.Errorf("lifecycle states declared without a lifecycle field")
+	}
+	if t.InitialState != "" && !t.isState(t.InitialState) {
+		return fmt.Errorf("initial state %q is not a declared lifecycle state", t.InitialState)
 	}
 	for _, tr := range t.Transitions {
 		if !t.isState(tr[0]) || !t.isState(tr[1]) {

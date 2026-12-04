@@ -56,3 +56,23 @@ func TestMalformedRequestsGetStructuredResponses(t *testing.T) {
 		t.Fatalf("session not serviceable after malformed requests: %+v", resp)
 	}
 }
+
+// The restart claim covers a Runtime rebuilt in-process over the surviving
+// in-memory store, with revocations applied. It covers no durability.
+func TestRestartRebuildsRuntimeOverSurvivingStore(t *testing.T) {
+	s := newSession(t)
+	s.fx = &fixtureSet{Actors: map[string][]string{"former": {"read"}}}
+	if claimed, ok := s.capabilities()["restart"].(bool); !ok || !claimed {
+		t.Fatal("restart not claimed")
+	}
+	rt, st := s.rt, s.st
+	if resp := s.handle(request{ID: "1", Op: "restart", Revoke: []string{"former"}}); !resp.Ok {
+		t.Fatalf("restart: %+v", resp)
+	}
+	if s.rt == rt || s.st != st {
+		t.Fatal("restart must rebuild the runtime and keep the store")
+	}
+	if _, granted := s.grants()["former"]; granted {
+		t.Fatal("revoked actor still granted after restart")
+	}
+}

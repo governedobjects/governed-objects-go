@@ -26,35 +26,60 @@ type Authorizer interface {
 }
 
 // StaticAuthorizer is a simple capability map sufficient for Core exercise.
+// Every grant applies to the Type Identity it is listed under, unless it is
+// explicitly granted across all types.
 type StaticAuthorizer struct {
-	grants map[core.Actor]map[Capability]bool
+	grants map[core.Actor]actorGrants
+}
+
+type actorGrants struct {
+	allTypes map[Capability]bool
+	byType   map[core.TypeIdentity]map[Capability]bool
 }
 
 func NewStaticAuthorizer() *StaticAuthorizer {
 	return NewGrantAuthorizer(nil)
 }
 
+// Grants lists one actor's capabilities.
+type Grants struct {
+	// AllTypes capabilities apply to every Type Identity. A request that names
+	// no type, such as import, is covered only here.
+	AllTypes []Capability
+	// ByType capabilities apply only to the Type Identity they are listed under.
+	ByType map[core.TypeIdentity][]Capability
+}
+
 // NewGrantAuthorizer builds a StaticAuthorizer from explicit grants
 // (EXPERIMENTAL: fixture actors are configured
 // out of band rather than hard-coded).
-func NewGrantAuthorizer(grants map[core.Actor][]Capability) *StaticAuthorizer {
-	out := make(map[core.Actor]map[Capability]bool, len(grants))
-	for actor, caps := range grants {
-		set := make(map[Capability]bool, len(caps))
-		for _, c := range caps {
-			set[c] = true
+func NewGrantAuthorizer(grants map[core.Actor]Grants) *StaticAuthorizer {
+	out := make(map[core.Actor]actorGrants, len(grants))
+	for actor, g := range grants {
+		byType := make(map[core.TypeIdentity]map[Capability]bool, len(g.ByType))
+		for id, caps := range g.ByType {
+			byType[id] = capabilitySet(caps)
 		}
-		out[actor] = set
+		out[actor] = actorGrants{allTypes: capabilitySet(g.AllTypes), byType: byType}
 	}
 	return &StaticAuthorizer{grants: out}
 }
 
-func (a *StaticAuthorizer) Allowed(actor core.Actor, action core.Action, _ core.TypeIdentity) bool {
-	caps, ok := a.grants[actor]
-	if !ok {
+func capabilitySet(caps []Capability) map[Capability]bool {
+	set := make(map[Capability]bool, len(caps))
+	for _, c := range caps {
+		set[c] = true
+	}
+	return set
+}
+
+func (a *StaticAuthorizer) Allowed(actor core.Actor, action core.Action, typeID core.TypeIdentity) bool {
+	c := actionToCapability(action)
+	if c == "" {
 		return false
 	}
-	return caps[actionToCapability(action)]
+	g := a.grants[actor]
+	return g.allTypes[c] || (typeID != "" && g.byType[typeID][c])
 }
 
 func actionToCapability(action core.Action) Capability {
