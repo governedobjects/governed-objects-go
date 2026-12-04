@@ -11,7 +11,7 @@ for the normative rules this runtime implements and tests against.
 
 ## Status
 
-Experimental, version 0.2.0, `0.x`. This is not a production, formal
+Experimental, version 0.2.1, `0.x`. This is not a production, formal
 conformance, interoperability or security claim, and there is no implied
 feature parity with the Python runtime. It targets specification revision
 `draft2.2` and self-reports 74/2/2/0 (pass/not applicable/not executable/
@@ -19,9 +19,9 @@ fail) against the staged Core conformance suite for that revision; see the
 conformance adapter below to reproduce that result yourself. The suite's own
 claim text for that run:
 
-> governed-objects-go 0.2.0 passes the Governed Objects Conformance Suite
-> 0.2.0 for v0alpha1 draft2.2 Core (self-attested; not certified). Not
-> executed by suite 0.2.0: D22-CON-001, D22-CS4-003. Conditional capabilities
+> governed-objects-go 0.2.1 passes the Governed Objects Conformance Suite
+> 0.2.1 for v0alpha1 draft2.2 Core (self-attested; not certified). Not
+> executed by suite 0.2.1: D22-CON-001, D22-CS4-003. Conditional capabilities
 > claimed: governance_reconfiguration, mutable_objects, relationship_add,
 > relationship_remove, replay, restart, restoration,
 > semantic_portability_view, type_version_exposed, unconditional_mutation.
@@ -33,7 +33,7 @@ durability.
 ## Install
 
 ```sh
-go get github.com/governedobjects/governed-objects-go@v0.2.0
+go get github.com/governedobjects/governed-objects-go@v0.2.1
 ```
 
 ```go

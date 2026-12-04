@@ -330,7 +330,9 @@ func exportObject(rt *runtime.Runtime, id core.CanonicalIdentity, req Request) (
 }
 
 // PortableTypeFromDefinition is a helper for adapters translating the
-// fixture's types.json shape.
+// fixture's types.json shape. It declares no initial state, so the first entry
+// of states is the initial state; use
+// PortableTypeFromDefinitionWithInitialState for a definition that names one.
 func PortableTypeFromDefinition(identity, version string, fields map[string]string, states []string, transitions [][2]string, relTypes []string, actions map[string]types.PortableAction) types.PortableType {
 	f := make(map[string]types.FieldKind, len(fields))
 	for k, v := range fields {
@@ -345,6 +347,16 @@ func PortableTypeFromDefinition(identity, version string, fields map[string]stri
 		RelationshipTypes: relTypes,
 		Actions:           actions,
 	}
+}
+
+// PortableTypeFromDefinitionWithInitialState is PortableTypeFromDefinition for
+// a definition that names its initial lifecycle state. An empty initial leaves
+// the first entry of states as the initial state; an undeclared one is refused
+// when the type is registered.
+func PortableTypeFromDefinitionWithInitialState(identity, version string, fields map[string]string, states []string, initial string, transitions [][2]string, relTypes []string, actions map[string]types.PortableAction) types.PortableType {
+	t := PortableTypeFromDefinition(identity, version, fields, states, transitions, relTypes, actions)
+	t.InitialState = initial
+	return t
 }
 
 func copyMap(m map[string]string) map[string]string {

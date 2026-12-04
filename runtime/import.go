@@ -553,6 +553,16 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 			if e.Position != 1 {
 				return nil, refuse(ImportHistoryInconsistent, ident, e.Position, "creation entry after position 1")
 			}
+			if lc != "" && e.PostImage[lc] != pt.CreationState() {
+				return nil, refuse(ImportHistoryNotValidForType, ident, e.Position,
+					"field %q must be the initial lifecycle state %q at creation", lc, pt.CreationState())
+			}
+			for _, rel := range e.BaselineRelationships {
+				if !pt.RelationshipTypeAllowed(core.RelationshipType(rel.Type)) {
+					return nil, refuse(ImportHistoryNotValidForType, ident, e.Position,
+						"relationship type %q is not declared by %s@%s", rel.Type, o.TypeIdentity, o.TypeVersion)
+				}
+			}
 			if len(e.BaselineRelationships) > 0 {
 				return nil, refuse(ImportUnsupportedSemanticFeature, ident, e.Position,
 					"creation baseline relationships are not representable: Go creation carries no relationships")
@@ -593,6 +603,10 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 				Source: core.CanonicalIdentity(ident),
 				Type:   core.RelationshipType(e.Relationship.Type),
 				Target: core.CanonicalIdentity(e.Relationship.Target),
+			}
+			if e.Effect == EffectRelationshipAdd && !pt.RelationshipTypeAllowed(rel.Type) {
+				return nil, refuse(ImportHistoryNotValidForType, ident, e.Position,
+					"relationship type %q is not declared by %s@%s", rel.Type, o.TypeIdentity, o.TypeVersion)
 			}
 			idx := relationshipIndex(rels, rel.Type, rel.Target)
 			if e.Effect == EffectRelationshipAdd {
