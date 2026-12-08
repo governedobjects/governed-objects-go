@@ -40,6 +40,7 @@ import (
 
 	"github.com/governedobjects/governed-objects-go/core"
 	"github.com/governedobjects/governed-objects-go/events"
+	"github.com/governedobjects/governed-objects-go/internal/closure"
 	"github.com/governedobjects/governed-objects-go/internal/statefold"
 	"github.com/governedobjects/governed-objects-go/store"
 	"github.com/governedobjects/governed-objects-go/types"
@@ -103,6 +104,7 @@ const (
 	ImportUnsupportedSemanticFeature  = "UNSUPPORTED_SEMANTIC_FEATURE"
 	ImportBundleClosureViolated       = "BUNDLE_CLOSURE_VIOLATED"
 	ImportUnsupportedArtifactRevision = "UNSUPPORTED_ARTIFACT_REVISION"
+	ImportLimitExceeded               = "IMPORT_LIMIT_EXCEEDED"
 )
 
 const (
@@ -274,12 +276,21 @@ func NativeAcceptedAt(text, identity string, position int) (time.Time, *ImportRe
 }
 
 // ImportBundle restores a bundle into this runtime. ctx.Action must be
-// core.ActionImport and ctx.Actor must hold the import grant.
+// core.ActionImport and ctx.Actor must hold the import grant. A bundle that
+// exceeds the runtime's ImportLimits is refused whole.
 func (r *Runtime) ImportBundle(ctx core.OperationContext, b ImportBundle, prov ImportProvenance) (*ImportResult, *ImportRefusal) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if ctx.Action != core.ActionImport || !r.authorizer.Allowed(ctx.Actor, core.ActionImport, "") {
 		return nil, refuse(ImportAuthorizationDenied, "", 0, "actor %q holds no import grant", ctx.Actor)
+	}
+	// Size is checked before any work that grows with it.
+	if ref := r.importLimits.WithDefaults().check(b); ref != nil {
+		return nil, ref
+	}
+	// The import record stores these beside the bundle's content.
+	if !validText(string(ctx.Actor), prov.ArtifactSHA256, prov.SourceImplementation, prov.Adapter) {
+		return nil, refuse(ImportMalformedArtifact, "", 0, "importing actor or provenance: %s", reasonNotUnicode)
 	}
 	if ref := checkDeclarations(b); ref != nil {
 		return nil, ref
@@ -298,10 +309,8 @@ func (r *Runtime) ImportBundle(ctx core.OperationContext, b ImportBundle, prov I
 	}
 	if b.Closed {
 		for _, o := range b.Objects {
-			for _, rel := range o.Relationships {
-				if !seen[rel.Target] {
-					return nil, refuse(ImportBundleClosureViolated, o.CanonicalIdentity, 0, "bundle declares closure but target %q is absent", rel.Target)
-				}
+			if target, open := closure.FirstOutside(seen, o.Relationships, func(rel ImportRelationship) string { return rel.Target }); open {
+				return nil, refuse(ImportBundleClosureViolated, o.CanonicalIdentity, 0, "bundle declares closure but target %q is absent", target)
 			}
 		}
 	}
@@ -430,8 +439,8 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 	if o.GovernanceReference == nil || *o.GovernanceReference == "" {
 		return nil, refuse(ImportGovernanceReferenceMissing, ident, 0, "object carries no governance reference")
 	}
-	local, ok := r.governance[pt.Binding()]
-	if !ok || string(local) != *o.GovernanceReference {
+	local, ok := r.resolveGovernance(pt.Binding(), *o.GovernanceReference)
+	if !ok {
 		return nil, refuse(ImportUnresolvedGovernance, ident, 0,
 			"%q does not resolve for %s@%s under local governance", *o.GovernanceReference, o.TypeIdentity, o.TypeVersion)
 	}
@@ -524,11 +533,10 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 
 	lc := pt.LifecycleField()
 	var state map[string]string
-	var rels []core.Relationship
+	rels := statefold.NewRelationshipSet(core.CanonicalIdentity(ident))
 	evts := make([]events.CanonicalEvent, 0, len(ordered))
 	for _, e := range ordered {
 		priorState := copyMap(state)
-		priorRels := slices.Clone(rels)
 		evt := events.CanonicalEvent{
 			CanonicalID:      core.CanonicalIdentity(ident),
 			TypeIdentity:     pt.Identity,
@@ -608,18 +616,15 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 				return nil, refuse(ImportHistoryNotValidForType, ident, e.Position,
 					"relationship type %q is not declared by %s@%s", rel.Type, o.TypeIdentity, o.TypeVersion)
 			}
-			idx := relationshipIndex(rels, rel.Type, rel.Target)
 			if e.Effect == EffectRelationshipAdd {
-				if idx >= 0 {
+				if rels.Contains(rel) {
 					return nil, refuse(ImportMultisetHistory, ident, e.Position, "addition of already-present triple %v", e.Relationship.key())
 				}
-				rels = append(rels, rel)
 				evt.Kind = events.KindRelationshipAdded
 			} else {
-				if idx < 0 {
+				if !rels.Contains(rel) {
 					return nil, refuse(ImportHistoryInconsistent, ident, e.Position, "removal of absent triple %v", e.Relationship.key())
 				}
-				rels = append(rels[:idx:idx], rels[idx+1:]...)
 				evt.Kind = events.KindRelationshipRemoved
 			}
 			evt.Payload = map[string]string{"relationship_type": e.Relationship.Type, "target": e.Relationship.Target}
@@ -627,11 +632,9 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 			return nil, refuse(ImportMalformedArtifact, ident, e.Position, "unknown effect %q", e.Effect)
 		}
 		if evt.Kind == events.KindRelationshipAdded || evt.Kind == events.KindRelationshipRemoved {
-			folded, err := statefold.Relationship(evt.CanonicalID, priorRels, evt)
-			if err != nil {
+			if err := rels.Apply(evt); err != nil {
 				return nil, refuse(ImportHistoryInconsistent, ident, e.Position, "invalid relationship effect")
 			}
-			rels = folded
 		} else {
 			folded, err := statefold.State(pt, behavior, priorState, types.StateEffect{Kind: evt.Kind, Payload: evt.Payload, PostImage: evt.PostImage})
 			if err != nil {
@@ -651,14 +654,15 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 	if !equalMaps(state, o.AcceptedState) {
 		return nil, refuse(ImportHistorySnapshotMismatch, ident, 0, "accepted_state is not the state the history produces")
 	}
+	folded := rels.List()
 	declared := map[[3]string]bool{}
 	for _, rel := range o.Relationships {
 		declared[rel.key()] = true
 	}
-	if len(declared) != len(rels) {
+	if len(declared) != len(folded) {
 		return nil, refuse(ImportHistorySnapshotMismatch, ident, 0, "relationship set is not the set the history produces")
 	}
-	for _, rel := range rels {
+	for _, rel := range folded {
 		if !declared[[3]string{string(rel.Source), string(rel.Type), string(rel.Target)}] {
 			return nil, refuse(ImportHistorySnapshotMismatch, ident, 0, "relationship set is not the set the history produces")
 		}
@@ -677,7 +681,7 @@ func (r *Runtime) stageImport(o ImportObject, notes *[]string) (*store.ObjectRec
 		TypeIdentity:        pt.Identity,
 		TypeVersion:         pt.Version,
 		ObjectVersion:       current,
-		Relationships:       rels,
+		Relationships:       folded,
 		CanonicalEvents:     evts,
 		Attributes:          copyMap(o.AcceptedState),
 		GovernanceReference: local,

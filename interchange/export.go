@@ -18,14 +18,18 @@ package interchange
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"sort"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/governedobjects/governed-objects-go/core"
 	"github.com/governedobjects/governed-objects-go/events"
+	"github.com/governedobjects/governed-objects-go/internal/closure"
 	"github.com/governedobjects/governed-objects-go/replay"
 	"github.com/governedobjects/governed-objects-go/runtime"
+	"github.com/governedobjects/governed-objects-go/store"
 	"github.com/governedobjects/governed-objects-go/types"
 )
 
@@ -153,7 +157,10 @@ var effects = map[events.Kind]string{
 	events.KindRelationshipRemoved: "relationship_remove",
 }
 
-// Export builds a bundle from governed runtime reads.
+// Export builds a bundle from governed runtime reads. All selected objects are
+// read at one instant, so a bundle never mixes revisions. A request for a
+// closed bundle is refused unless every target of the selected objects'
+// current relationships is also selected.
 func Export(rt *runtime.Runtime, req Request) (*Bundle, error) {
 	// Snapshot exact opaque selections before any runtime read or callback.
 	identities := append([]core.CanonicalIdentity(nil), req.Identities...)
@@ -164,13 +171,26 @@ func Export(rt *runtime.Runtime, req Request) (*Bundle, error) {
 		}
 		seen[id] = true
 	}
-	objects := make([]Object, 0, len(identities))
-	for _, id := range identities {
-		obj, err := exportObject(rt, id, req)
+	outcome, records, failed := rt.ReadAll(core.OperationContext{Actor: req.Actor, Action: core.ActionRead}, identities)
+	switch outcome.Kind {
+	case core.OutcomeAccepted:
+	case core.OutcomeDenied:
+		return nil, &Refusal{Code: AuthorizationDenied, Message: outcome.Reason, Identity: failed}
+	default:
+		return nil, &Refusal{Code: NotFound, Message: outcome.Reason, Identity: failed}
+	}
+	objects := make([]Object, 0, len(records))
+	for i, record := range records {
+		obj, err := exportObject(rt, identities[i], record, req)
 		if err != nil {
 			return nil, err
 		}
 		objects = append(objects, obj)
+	}
+	if req.Closed {
+		if refusal := openRelationship(objects); refusal != nil {
+			return nil, refusal
+		}
 	}
 	m := Manifest{
 		ArtifactStatus:           ArtifactStatus,
@@ -210,22 +230,76 @@ func Export(rt *runtime.Runtime, req Request) (*Bundle, error) {
 	if prov != (Provenance{}) {
 		m.Provenance = &prov
 	}
-	return &Bundle{Manifest: m, Objects: objects}, nil
+	bundle := &Bundle{Manifest: m, Objects: objects}
+	if refusal := unencodable(bundle); refusal != nil {
+		return nil, refusal
+	}
+	return bundle, nil
 }
 
-func exportObject(rt *runtime.Runtime, id core.CanonicalIdentity, req Request) (Object, error) {
+// unencodable refuses a bundle holding a string an encoder would have to
+// replace, which stored content or the request can supply. It looks at every
+// string of the bundle, so none is left to a field-by-field list.
+func unencodable(b *Bundle) *Refusal {
+	const message = "is not valid Unicode text and would be altered by encoding it"
+	for _, o := range b.Objects {
+		if !allText(reflect.ValueOf(o)) {
+			return &Refusal{Code: UnsupportedSemanticFeature, Message: "a stored value " + message, Identity: core.CanonicalIdentity(o.CanonicalIdentity)}
+		}
+	}
+	if !allText(reflect.ValueOf(b.Manifest)) {
+		return &Refusal{Code: UnsupportedSemanticFeature, Message: "a value of the manifest " + message}
+	}
+	return nil
+}
+
+func allText(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.String:
+		return utf8.ValidString(v.String())
+	case reflect.Pointer, reflect.Interface:
+		return v.IsNil() || allText(v.Elem())
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if !allText(v.Field(i)) {
+				return false
+			}
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			if !allText(v.Index(i)) {
+				return false
+			}
+		}
+	case reflect.Map:
+		for entry := v.MapRange(); entry.Next(); {
+			if !allText(entry.Key()) || !allText(entry.Value()) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// openRelationship refuses a selection that is not closed, by the rule import
+// applies to a bundle that declares closure.
+func openRelationship(objects []Object) *Refusal {
+	included := make(map[string]bool, len(objects))
+	for _, o := range objects {
+		included[o.CanonicalIdentity] = true
+	}
+	for _, o := range objects {
+		if target, open := closure.FirstOutside(included, o.Relationships, func(r Relationship) string { return r.Target }); open {
+			return &Refusal{Code: runtime.ImportBundleClosureViolated, Message: fmt.Sprintf("closed export requested but target %q is not selected", target), Identity: core.CanonicalIdentity(o.CanonicalIdentity)}
+		}
+	}
+	return nil
+}
+
+func exportObject(rt *runtime.Runtime, id core.CanonicalIdentity, obj *store.ObjectRecord, req Request) (Object, error) {
 	refuse := func(code, format string, args ...interface{}) (Object, error) {
 		return Object{}, &Refusal{Code: code, Message: fmt.Sprintf(format, args...), Identity: id}
 	}
-	outcome, live := rt.Read(core.OperationContext{Actor: req.Actor, Action: core.ActionRead, Target: id}, id)
-	switch outcome.Kind {
-	case core.OutcomeAccepted:
-	case core.OutcomeDenied:
-		return refuse(AuthorizationDenied, "%s", outcome.Reason)
-	default:
-		return refuse(NotFound, "%s", outcome.Reason)
-	}
-	obj := live
 	pt, behavior, ok := rt.ResolveType(types.Binding{Identity: obj.TypeIdentity, Version: obj.TypeVersion})
 	if !ok {
 		return refuse(UnsupportedSemanticFeature, "type %q is not a portable Core type", obj.TypeIdentity)
@@ -333,6 +407,9 @@ func exportObject(rt *runtime.Runtime, id core.CanonicalIdentity, req Request) (
 // fixture's types.json shape. It declares no initial state, so the first entry
 // of states is the initial state; use
 // PortableTypeFromDefinitionWithInitialState for a definition that names one.
+//
+// Deprecated: use PortableTypeFromDefinitionWithInitialState, which carries a
+// definition's declared initial lifecycle state.
 func PortableTypeFromDefinition(identity, version string, fields map[string]string, states []string, transitions [][2]string, relTypes []string, actions map[string]types.PortableAction) types.PortableType {
 	f := make(map[string]types.FieldKind, len(fields))
 	for k, v := range fields {

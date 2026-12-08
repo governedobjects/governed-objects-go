@@ -11,20 +11,21 @@ for the normative rules this runtime implements and tests against.
 
 ## Status
 
-Experimental, version 0.2.1, `0.x`. This is not a production, formal
+Experimental, version 0.3.0, `0.x`. This is not a production, formal
 conformance, interoperability or security claim, and there is no implied
 feature parity with the Python runtime. It targets specification revision
 `draft2.2` and self-reports 74/2/2/0 (pass/not applicable/not executable/
-fail) against the staged Core conformance suite for that revision; see the
-conformance adapter below to reproduce that result yourself. The suite's own
-claim text for that run:
+fail) against the published conformance suite 0.3.0, Core scope for that
+revision; see the conformance adapter below to reproduce that result
+yourself. The suite's own claim text for that run:
 
-> governed-objects-go 0.2.1 passes the Governed Objects Conformance Suite
-> 0.2.1 for v0alpha1 draft2.2 Core (self-attested; not certified). Not
-> executed by suite 0.2.1: D22-CON-001, D22-CS4-003. Conditional capabilities
-> claimed: governance_reconfiguration, mutable_objects, relationship_add,
-> relationship_remove, replay, restart, restoration,
-> semantic_portability_view, type_version_exposed, unconditional_mutation.
+> Implementation "governed-objects-go" version "0.3.0" passes the Governed
+> Objects Conformance Suite 0.3.0 for v0alpha1 draft2.2 Core (self-attested;
+> not certified). Not executed by suite 0.3.0: D22-CON-001, D22-CS4-003.
+> Conditional capabilities claimed: governance_reconfiguration,
+> mutable_objects, relationship_add, relationship_remove, replay, restart,
+> restoration, semantic_portability_view, type_version_exposed,
+> unconditional_mutation.
 
 The `restart` capability covers exactly this: the adapter rebuilds the runtime
 in-process over the surviving in-memory store. It does not show process or disk
@@ -33,7 +34,7 @@ durability.
 ## Install
 
 ```sh
-go get github.com/governedobjects/governed-objects-go@v0.2.1
+go get github.com/governedobjects/governed-objects-go@v0.3.0
 ```
 
 ```go
@@ -108,6 +109,53 @@ A type with a lifecycle creates objects in `InitialState`, or in the first of
 `LifecycleStates` when that is empty. A non-empty `RelationshipTypes` list
 limits which relationship types can be added.
 
+## Import limits and closed bundles
+
+`Runtime.ImportBundle` refuses a bundle over any of these limits as
+`IMPORT_LIMIT_EXCEEDED`, naming the limit, and restores none of it.
+
+| `runtime.ImportLimits` field | Default | Counts |
+| --- | --- | --- |
+| `MaxObjects` | 10,000 | objects in a bundle |
+| `MaxEventsPerObject` | 100,000 | history entries of one object |
+| `MaxRelationshipEntriesPerObject` | 200,000 | one object's current relationships, creation baseline relationships and relationship history entries together |
+| `MaxBundleBytes` | 32 MiB | artifact text length; for an `ImportBundle`, the length of every string in it plus one per object, history entry, relationship triple and state field |
+| `MaxArtifactValues` | 2,000,000 | JSON values in artifact text: objects, lists, strings, numbers, `true`, `false` and `null`, not member names |
+| `MaxArtifactContainers` | 500,000 | objects and lists together in artifact text |
+| `MaxArtifactDepth` | 64 | nesting of objects and lists in artifact text |
+
+Set them with `Runtime.SetImportLimits`; a field of zero or less keeps its
+default. The last three apply only to artifact text, and `MaxBundleBytes`
+applies to it too. `interchange.DecodeArtifact` checks all four at their
+defaults before it builds anything from the text. To apply the receiving
+runtime's limits instead, call
+`interchange.DecodeArtifactWithin(data, rt.ImportLimits())`.
+
+Objects with long histories may need higher limits than the defaults, usually
+`MaxBundleBytes` first.
+
+Artifact text that is not valid UTF-8, or that escapes half of a surrogate pair,
+is refused as `MALFORMED_ARTIFACT`; it is never repaired.
+
+**Authorize the uploader before decoding untrusted artifacts.** Decoding takes
+no actor and checks no authority: only `ImportBundle` does, after the decoding
+has been paid for.
+
+`interchange.Export` with `Closed` set is refused as `BUNDLE_CLOSURE_VIOLATED`
+unless every target of the selected objects' current relationships is also
+selected. Targets that appear only in history are not required.
+
+## Text
+
+Stored content is Unicode text. A write whose strings are not (invalid UTF-8,
+including an encoded surrogate) is refused: native operations as invalid,
+`ImportBundle` as `MALFORMED_ARTIFACT`, and type registration with an error.
+`interchange.Export` refuses to export such a string already in a store, as
+`UNSUPPORTED_SEMANTIC_FEATURE`, rather than let encoding replace it. A change to
+another field of an object whose stored state holds one is refused too; replace
+that field to continue. The refusal applies only to what the runtime stores: a
+host that serializes records it has read should check them itself.
+
 ## Running the tests and the conformance adapter
 
 With a Go 1.23+ toolchain:
@@ -151,11 +199,25 @@ WSL. The adapters are `bash` scripts.
   `go-core-interchange-experiment/1` and `/2`), not an official wire
   standard. Import is privileged new-target restoration, staged and atomic;
   it is not ordinary replay.
-- Hooks/Authorizer code and direct `store`/`Inspect`/`ResolveType`/
-  `SetGovernance` access are trusted integration surfaces, not authenticated
-  endpoints; hooks must be pure and must not reenter the `Runtime`. A
-  `Runtime` serializes its own calls; multiple runtimes or external
-  concurrent store mutation are outside that guarantee.
+- Export does not apply import limits. An object whose history has grown past
+  the receiving runtime's limits exports, and is refused there until the
+  receiver raises them.
+- Decoding an artifact within the limits can still use many times its size in
+  memory. The most found at the default limits was about 460 MiB, some 14 times
+  `MaxBundleBytes`, and about 3 seconds, in one set of measurements. Relative to
+  its own size a small text of tiny objects costs more: 4 MB used about 220 MiB.
+  The limits are per call: a host that decodes untrusted artifacts
+  should lower them to what it expects and bound how many it decodes at once.
+- An object imported with an Object Version at or near the largest the runtime
+  holds (int64) accepts few or no further changes; they are refused as
+  `OBJECT_VERSION_SPACE_EXHAUSTED`.
+- Hooks/Authorizer code, audit sinks and direct `store`/`Inspect`/
+  `ResolveType`/`SetGovernance`/`SetImportLimits`/`SetAuditSink`/
+  `AuditRecords` access are
+  trusted integration surfaces, not authenticated endpoints; hooks must be pure
+  and must not reenter the `Runtime`. A `Runtime` serializes its own calls;
+  multiple runtimes or external concurrent store mutation are outside that
+  guarantee.
 - Query/traversal/application/delegation/provider/agent features present in
   the Python runtime are not available here.
 

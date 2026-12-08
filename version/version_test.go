@@ -17,7 +17,7 @@ func TestVersionIsSingleSourceSemver(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(version.Version) {
 		t.Fatalf("version %q is not MAJOR.MINOR.PATCH", version.Version)
 	}
-	if version.Version != "0.2.1" {
-		t.Fatalf("release version is 0.2.1, got %q", version.Version)
+	if version.Version != "0.3.0" {
+		t.Fatalf("release version is 0.3.0, got %q", version.Version)
 	}
 }

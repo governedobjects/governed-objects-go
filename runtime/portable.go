@@ -4,6 +4,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 
@@ -71,6 +72,12 @@ func (r *Runtime) ResolveType(binding types.Binding) (types.PortableType, types.
 	return t.Clone(), b, ok
 }
 
+// SetGovernance replaces the configured governance reference of each type
+// binding. A new object records the reference configured for its binding, and
+// import requires a restored object's reference to resolve. A restored object
+// is rechecked on every operation: while its reference does not resolve,
+// reads, changes and export are denied. Objects created in this runtime are not
+// rechecked.
 func (r *Runtime) SetGovernance(refs map[types.Binding]core.GovernanceReference) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -80,8 +87,8 @@ func (r *Runtime) SetGovernance(refs map[types.Binding]core.GovernanceReference)
 func (r *Runtime) Inspect(id core.CanonicalIdentity) (*store.ObjectRecord, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	obj, err := r.store.Snapshot(id)
-	return obj, err == nil
+	obj, ok := r.store.Get(id)
+	return callerRecord(obj), ok
 }
 
 func (r *Runtime) CreateObject(ctx core.OperationContext, id core.CanonicalIdentity, binding types.Binding, state map[string]string) (core.Outcome, *store.ObjectRecord) {
@@ -124,8 +131,10 @@ func (r *Runtime) createObject(ctx core.OperationContext, id core.CanonicalIdent
 		return core.Invalid(err.Error(), 0), nil
 	}
 	version := core.ObjectVersion(1)
-	evt := r.newEvent(id, t.Identity, t.Version, events.KindCreated, version, ctx.Actor, nil)
-	evt.PostImage = maps.Clone(attrs)
+	evt, ok := r.newEvent(id, t.Identity, t.Version, events.KindCreated, version, ctx.Actor, nil, maps.Clone(attrs), string(r.governance[binding]))
+	if !ok {
+		return core.Invalid(reasonNotUnicode, 0), nil
+	}
 	obj := &store.ObjectRecord{CanonicalID: id, TypeIdentity: t.Identity, TypeVersion: t.Version, ObjectVersion: version, Attributes: maps.Clone(attrs), GovernanceReference: r.governance[binding], CanonicalEvents: []events.CanonicalEvent{evt}}
 	r.store.Put(obj)
 	return core.Accepted(version), obj
@@ -204,10 +213,12 @@ func (r *Runtime) mutateState(ctx core.OperationContext, id core.CanonicalIdenti
 		r.audit(id, "refused", refused.Reason)
 		return *refused, obj
 	}
+	evt, ok := r.newEvent(id, obj.TypeIdentity, obj.TypeVersion, kind, v, ctx.Actor, maps.Clone(payload), maps.Clone(after))
+	if !ok {
+		return reject(errors.New(reasonNotUnicode))
+	}
 	obj.Attributes = maps.Clone(after)
 	issueVersion(obj, v)
-	evt := r.newEvent(id, obj.TypeIdentity, obj.TypeVersion, kind, v, ctx.Actor, maps.Clone(payload))
-	evt.PostImage = maps.Clone(after)
 	obj.CanonicalEvents = append(obj.CanonicalEvents, evt)
 	r.store.Put(obj)
 	return core.Accepted(v), obj

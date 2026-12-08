@@ -117,42 +117,117 @@ func State(t types.PortableType, b types.Behavior, before map[string]string, eff
 	return after, nil
 }
 
-// Relationship folds accepted additions/removals, never ordinary no-ops.
+// Relationship folds one accepted addition or removal, never an ordinary no-op.
 // Duplicate accepted additions and absent accepted removals are refused.
 func Relationship(id core.CanonicalIdentity, before []core.Relationship, evt events.CanonicalEvent) ([]core.Relationship, error) {
-	if evt.CanonicalID != id || id == "" || evt.PostImage != nil || len(evt.Payload) != 2 {
-		return nil, fmt.Errorf("malformed relationship effect")
+	set, err := newRelationshipSet(id, before)
+	if err != nil {
+		return nil, err
 	}
-	rel := core.Relationship{Source: id, Type: core.RelationshipType(evt.Payload["relationship_type"]), Target: core.CanonicalIdentity(evt.Payload["target"])}
-	if rel.Type == "" || rel.Target == "" {
-		return nil, fmt.Errorf("incomplete relationship")
+	if err := set.Apply(evt); err != nil {
+		return nil, err
 	}
-	seen := make(map[core.Relationship]bool, len(before))
-	idx := -1
-	for i, prior := range before {
-		if prior.Source != id || prior.Type == "" || prior.Target == "" || seen[prior] {
+	return set.List(), nil
+}
+
+// RelationshipSet is one object's relationships while a history is folded. It
+// keeps the order of addition, and each Contains or Apply takes constant time
+// on average, so folding a history costs time linear in its length.
+type RelationshipSet struct {
+	id core.CanonicalIdentity
+	// order holds the relationships oldest first. A removed one leaves a zero
+	// value behind until compaction.
+	order []core.Relationship
+	index map[core.Relationship]int // position in order of each one present
+	// visited counts the slots of order walked so far, so that tests can bound
+	// the work of a fold without timing it.
+	visited int
+}
+
+// NewRelationshipSet returns the empty set of the object id.
+func NewRelationshipSet(id core.CanonicalIdentity) *RelationshipSet {
+	return &RelationshipSet{id: id, index: map[core.Relationship]int{}}
+}
+
+func newRelationshipSet(id core.CanonicalIdentity, initial []core.Relationship) (*RelationshipSet, error) {
+	s := NewRelationshipSet(id)
+	s.order = slices.Clone(initial)
+	s.visited = len(initial)
+	for i, rel := range initial {
+		if _, dup := s.index[rel]; dup || rel.Source != id || rel.Type == "" || rel.Target == "" {
 			return nil, fmt.Errorf("invalid relationship set")
 		}
-		seen[prior] = true
-		if prior == rel {
-			idx = i
-		}
+		s.index[rel] = i
 	}
-	out := slices.Clone(before)
+	return s, nil
+}
+
+// Contains reports whether the relationship is present.
+func (s *RelationshipSet) Contains(rel core.Relationship) bool {
+	_, ok := s.index[rel]
+	return ok
+}
+
+// Apply folds one accepted relationship effect. A refused effect changes
+// nothing.
+func (s *RelationshipSet) Apply(evt events.CanonicalEvent) error {
+	if evt.CanonicalID != s.id || s.id == "" || evt.PostImage != nil || len(evt.Payload) != 2 {
+		return fmt.Errorf("malformed relationship effect")
+	}
+	rel := core.Relationship{Source: s.id, Type: core.RelationshipType(evt.Payload["relationship_type"]), Target: core.CanonicalIdentity(evt.Payload["target"])}
+	if rel.Type == "" || rel.Target == "" {
+		return fmt.Errorf("incomplete relationship")
+	}
+	at, present := s.index[rel]
 	switch evt.Kind {
 	case events.KindRelationshipAdded:
-		if idx >= 0 {
-			return nil, fmt.Errorf("duplicate accepted addition")
+		if present {
+			return fmt.Errorf("duplicate accepted addition")
 		}
-		return append(out, rel), nil
+		s.index[rel] = len(s.order)
+		s.order = append(s.order, rel)
 	case events.KindRelationshipRemoved:
-		if idx < 0 {
-			return nil, fmt.Errorf("absent accepted removal")
+		if !present {
+			return fmt.Errorf("absent accepted removal")
 		}
-		return append(out[:idx:idx], out[idx+1:]...), nil
+		delete(s.index, rel)
+		s.order[at] = core.Relationship{}
+		// Compact once removed entries outnumber present ones.
+		if len(s.order) > 2*len(s.index) {
+			s.compact()
+		}
 	default:
-		return nil, fmt.Errorf("unknown relationship effect")
+		return fmt.Errorf("unknown relationship effect")
 	}
+	return nil
+}
+
+func (s *RelationshipSet) compact() {
+	s.visited += len(s.order)
+	kept := s.order[:0]
+	for _, rel := range s.order {
+		if rel != (core.Relationship{}) {
+			s.index[rel] = len(kept)
+			kept = append(kept, rel)
+		}
+	}
+	s.order = kept
+}
+
+// List returns a copy of the relationships present, oldest first. It is nil
+// only when the set never held any.
+func (s *RelationshipSet) List() []core.Relationship {
+	if s.order == nil {
+		return nil
+	}
+	out := make([]core.Relationship, 0, len(s.index))
+	s.visited += len(s.order)
+	for _, rel := range s.order {
+		if rel != (core.Relationship{}) {
+			out = append(out, rel)
+		}
+	}
+	return out
 }
 
 // CloneHistory preserves order, envelope fields, and nil/empty presence.

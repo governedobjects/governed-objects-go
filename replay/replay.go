@@ -41,6 +41,7 @@ func Reconstruct(history []events.CanonicalEvent, resolver Resolver) (*Result, e
 	}
 	result := &Result{CanonicalID: first.CanonicalID, TypeIdentity: first.TypeIdentity, TypeVersion: first.TypeVersion}
 	seen := make(map[core.ObjectVersion]bool, len(history))
+	rels := statefold.NewRelationshipSet(first.CanonicalID)
 	for i, evt := range history {
 		refuse := func(class string) (*Result, error) { return nil, fmt.Errorf("replay position %d: %s", i+1, class) }
 		binding := types.Binding{Identity: evt.TypeIdentity, Version: evt.TypeVersion}
@@ -70,11 +71,9 @@ func Reconstruct(history []events.CanonicalEvent, resolver Resolver) (*Result, e
 			}
 			result.Attributes = state
 		case events.KindRelationshipAdded, events.KindRelationshipRemoved:
-			rels, err := statefold.Relationship(first.CanonicalID, result.Relationships, evt)
-			if err != nil {
+			if err := rels.Apply(evt); err != nil {
 				return refuse("invalid relationship effect")
 			}
-			result.Relationships = rels
 		default:
 			return refuse("unknown effect")
 		}
@@ -83,6 +82,7 @@ func Reconstruct(history []events.CanonicalEvent, resolver Resolver) (*Result, e
 			result.ObservedVersionHighWater = evt.ResultingVersion
 		}
 	}
+	result.Relationships = rels.List()
 	result.CanonicalEvents = statefold.CloneHistory(history)
 	return result, nil
 }

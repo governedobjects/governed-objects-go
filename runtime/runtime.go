@@ -4,8 +4,8 @@
 package runtime
 
 import (
-	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,6 +27,9 @@ type Runtime struct {
 	portable   map[core.TypeIdentity]types.PortableType
 	behaviors  map[core.TypeIdentity]types.Behavior
 	governance map[types.Binding]core.GovernanceReference
+	auditSink  AuditSink
+	// importLimits holds the host's values; a field left zero takes its default.
+	importLimits ImportLimits
 }
 
 const (
@@ -49,7 +52,7 @@ var contentFreeReasons = map[string]bool{
 }
 
 func NewRuntime(s *store.MemoryStore, a auth.Authorizer) *Runtime {
-	return &Runtime{store: s, authorizer: a}
+	return &Runtime{store: s, authorizer: a, auditSink: NewAuditRing(DefaultAuditCapacity)}
 }
 
 func snapshotContext(ctx core.OperationContext) core.OperationContext {
@@ -64,12 +67,12 @@ func snapshotContext(ctx core.OperationContext) core.OperationContext {
 // and every mutation result go through it. Exact support must precede type-ID
 // permission when deciding disclosure.
 func (r *Runtime) readView(actor core.Actor, obj *store.ObjectRecord) (*store.ObjectRecord, bool) {
-	allowed := r.authorizer.Allowed(actor, core.ActionRead, obj.TypeIdentity)
+	allowed := r.authorize(actor, core.ActionRead, obj)
 	_, _, supported := r.resolveType(types.Binding{Identity: obj.TypeIdentity, Version: obj.TypeVersion})
 	if !allowed || !supported {
 		return nil, false
 	}
-	return obj.Clone(), true
+	return callerRecord(obj), true
 }
 
 // disclose shapes a mutation result. An accepted result carries the record only
@@ -85,10 +88,10 @@ func (r *Runtime) disclose(ctx core.OperationContext, id core.CanonicalIdentity,
 		return out, view
 	}
 	if !exists {
-		return out, obj.Clone()
+		return out, callerRecord(obj)
 	}
 	if _, readable := r.readView(ctx.Actor, target); readable {
-		return out, obj.Clone()
+		return out, callerRecord(obj)
 	}
 	reason := out.Reason
 	if !contentFreeReasons[reason] {
@@ -109,6 +112,29 @@ func (r *Runtime) disclose(ctx core.OperationContext, id core.CanonicalIdentity,
 func (r *Runtime) Read(ctx core.OperationContext, id core.CanonicalIdentity) (core.Outcome, *store.ObjectRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.read(ctx, id)
+}
+
+// ReadAll is Read for several objects at one instant: no change is accepted
+// between the first read and the last. When every read is accepted it returns
+// the records in request order. Otherwise it returns the first outcome that is
+// not accepted, the identity it concerns, and no records.
+func (r *Runtime) ReadAll(ctx core.OperationContext, ids []core.CanonicalIdentity) (core.Outcome, []*store.ObjectRecord, core.CanonicalIdentity) {
+	ids = slices.Clone(ids) // fixed before any integration runs
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	records := make([]*store.ObjectRecord, 0, len(ids))
+	for _, id := range ids {
+		out, obj := r.read(ctx, id)
+		if out.Kind != core.OutcomeAccepted {
+			return out, nil, id
+		}
+		records = append(records, obj)
+	}
+	return core.Accepted(0), records, ""
+}
+
+func (r *Runtime) read(ctx core.OperationContext, id core.CanonicalIdentity) (core.Outcome, *store.ObjectRecord) {
 	obj, ok := r.store.Get(id)
 	if !ok {
 		return core.Invalid(reasonNotFound, 0), nil
@@ -129,8 +155,8 @@ func (r *Runtime) target(ctx core.OperationContext, id core.CanonicalIdentity, a
 		out := core.Invalid(reasonNotFound, 0)
 		return nil, &out
 	}
-	if !r.authorizer.Allowed(ctx.Actor, action, obj.TypeIdentity) {
-		r.audit(id, deniedKind, fmt.Sprintf("actor %q unauthorized", ctx.Actor))
+	if !r.authorize(ctx.Actor, action, obj) {
+		r.audit(id, deniedKind, unauthorizedDetail(ctx.Actor))
 		out := core.Denied(reasonUnauthorized, obj.ObjectVersion)
 		return obj, &out
 	}
@@ -176,6 +202,10 @@ func (r *Runtime) relationship(ctx core.OperationContext, id core.CanonicalIdent
 	if rel.Type == "" || rel.Target == "" {
 		return core.Invalid(reasonRelationshipReq, obj.ObjectVersion), obj
 	}
+	// Checked here too because a change that turns out to do nothing makes no event.
+	if !validText(string(rel.Type), string(rel.Target)) {
+		return core.Invalid(reasonNotUnicode, obj.ObjectVersion), obj
+	}
 	if add {
 		t, _, _ := r.resolveType(types.Binding{Identity: obj.TypeIdentity, Version: obj.TypeVersion})
 		if !t.RelationshipTypeAllowed(rel.Type) {
@@ -196,9 +226,13 @@ func (r *Runtime) relationship(ctx core.OperationContext, id core.CanonicalIdent
 		r.audit(id, "refused", refused.Reason)
 		return *refused, obj
 	}
+	evt, ok := r.newEvent(id, obj.TypeIdentity, obj.TypeVersion, kind, v, ctx.Actor, payload, nil)
+	if !ok {
+		return core.Invalid(reasonNotUnicode, obj.ObjectVersion), obj
+	}
 	obj.Relationships = rels
 	issueVersion(obj, v)
-	obj.CanonicalEvents = append(obj.CanonicalEvents, r.newEvent(id, obj.TypeIdentity, obj.TypeVersion, kind, v, ctx.Actor, payload))
+	obj.CanonicalEvents = append(obj.CanonicalEvents, evt)
 	r.store.Put(obj)
 	return core.Accepted(v), obj
 }
@@ -237,16 +271,12 @@ func (r *Runtime) checkVersion(ctx core.OperationContext, obj *store.ObjectRecor
 	return nil
 }
 
-func (r *Runtime) newEvent(id core.CanonicalIdentity, t core.TypeIdentity, tv core.TypeVersion, k events.Kind, v core.ObjectVersion, actor core.Actor, payload map[string]string) events.CanonicalEvent {
-	return events.CanonicalEvent{Sequence: r.store.NextEventSequence(), Kind: k, CanonicalID: id, TypeIdentity: t, TypeVersion: tv, ResultingVersion: v, Timestamp: time.Now().UTC(), Payload: payload, Actor: actor}
-}
-
-func (r *Runtime) audit(id core.CanonicalIdentity, kind, detail string) {
-	obj, ok := r.store.Get(id)
-	if !ok {
-		return
+// newEvent makes the history entry of a native write, and is the point every
+// such write passes before anything is stored. It reports false, having used no
+// sequence number, when the entry or a further stored string is not Unicode.
+func (r *Runtime) newEvent(id core.CanonicalIdentity, t core.TypeIdentity, tv core.TypeVersion, k events.Kind, v core.ObjectVersion, actor core.Actor, payload, postImage map[string]string, stored ...string) (events.CanonicalEvent, bool) {
+	if !validText(string(id), string(t), string(tv), string(actor)) || !validText(stored...) || !validFields(payload) || !validFields(postImage) {
+		return events.CanonicalEvent{}, false
 	}
-	rec := events.AuditRecord{Sequence: r.store.NextAuditSequence(), Kind: kind, CanonicalID: id, Detail: detail, Timestamp: time.Now().UTC()}
-	obj.AuditRecords = append(obj.AuditRecords, rec)
-	r.store.Put(obj)
+	return events.CanonicalEvent{Sequence: r.store.NextEventSequence(), Kind: k, CanonicalID: id, TypeIdentity: t, TypeVersion: tv, ResultingVersion: v, Timestamp: time.Now().UTC(), Payload: payload, Actor: actor, PostImage: postImage}, true
 }

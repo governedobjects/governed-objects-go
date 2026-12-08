@@ -105,6 +105,7 @@ type response struct {
 type session struct {
 	rt      *runtime.Runtime
 	st      *store.MemoryStore
+	audit   *runtime.AuditRing // trusted sink; kept across restarts, like the store
 	revoked map[string]bool
 	fx      *fixtureSet // suite-owned fixture definitions; nil until define_fixture_types
 	fxSHA   string
@@ -137,6 +138,7 @@ func (s *session) grants() map[core.Actor]auth.Grants {
 // does not show process or disk durability.
 func (s *session) start() error {
 	s.rt = runtime.NewRuntime(s.st, auth.NewGrantAuthorizer(s.grants()))
+	s.rt.SetAuditSink(s.audit)
 	if s.fx == nil {
 		return nil
 	}
@@ -155,6 +157,7 @@ func (s *session) start() error {
 // reset discards objects and revocations; the received fixture definitions are kept.
 func (s *session) reset() error {
 	s.st = store.NewMemoryStore()
+	s.audit = runtime.NewAuditRing(runtime.DefaultAuditCapacity)
 	s.revoked = map[string]bool{}
 	return s.start()
 }
@@ -596,8 +599,10 @@ func (s *session) handle(req request) response {
 		for _, evt := range obj.CanonicalEvents {
 			canonical = append(canonical, historyEntry(evt))
 		}
-		for _, rec := range obj.AuditRecords {
-			audit = append(audit, map[string]interface{}{"kind": rec.Kind})
+		for _, rec := range s.rt.AuditRecords() {
+			if rec.CanonicalID == id {
+				audit = append(audit, map[string]interface{}{"kind": rec.Kind})
+			}
 		}
 		resp.Outcome = "ACCEPTED"
 		resp.SemanticView = s.observe(id)

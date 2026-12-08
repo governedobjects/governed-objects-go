@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/governedobjects/governed-objects-go/core"
 )
@@ -121,6 +122,9 @@ func (t PortableType) Validate() error {
 	if t.Identity == "" || t.Version == "" {
 		return fmt.Errorf("portable type requires identity and version")
 	}
+	if !t.isText() {
+		return fmt.Errorf("portable type holds a name that is not valid Unicode")
+	}
 	lifecycleFields := 0
 	for name, kind := range t.Fields {
 		switch kind {
@@ -136,6 +140,9 @@ func (t PortableType) Validate() error {
 	}
 	if lifecycleFields == 0 && (len(t.LifecycleStates) > 0 || len(t.Transitions) > 0) {
 		return fmt.Errorf("lifecycle states declared without a lifecycle field")
+	}
+	if lifecycleFields == 1 && len(t.LifecycleStates) == 0 {
+		return fmt.Errorf("lifecycle field declared without lifecycle states")
 	}
 	if t.InitialState != "" && !t.isState(t.InitialState) {
 		return fmt.Errorf("initial state %q is not a declared lifecycle state", t.InitialState)
@@ -159,6 +166,22 @@ func (t PortableType) Validate() error {
 		}
 	}
 	return nil
+}
+
+// isText reports whether every name in the definition is valid Unicode.
+func (t PortableType) isText() bool {
+	names := []string{string(t.Identity), string(t.Version), t.InitialState}
+	names = append(append(names, t.LifecycleStates...), t.RelationshipTypes...)
+	for name := range t.Fields {
+		names = append(names, name)
+	}
+	for _, tr := range t.Transitions {
+		names = append(names, tr[0], tr[1])
+	}
+	for name, a := range t.Actions {
+		names = append(append(names, name, a.To), a.From...)
+	}
+	return !slices.ContainsFunc(names, func(s string) bool { return !utf8.ValidString(s) })
 }
 
 func (t PortableType) isState(s string) bool {

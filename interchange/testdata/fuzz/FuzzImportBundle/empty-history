@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"SpecRevision\":\"v0alpha1/draft2.2\",\"HistoryCompleteness\":\"complete-from-creation\",\"HistoryPositionModel\":\"explicit-per-object-contiguous-from-1\",\"GovernanceReferenceModel\":\"type-scoped\",\"Objects\":[{\"CanonicalIdentity\":\"x\",\"TypeIdentity\":\"check.case\",\"TypeVersion\":\"1\",\"GovernanceReference\":\"rules-1\",\"AcceptedState\":{\"title\":\"t\",\"amount\":\"1\",\"phase\":\"draft\"},\"CurrentObjectVersion\":\"1\",\"History\":[]}]}")

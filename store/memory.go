@@ -21,7 +21,10 @@ type ObjectRecord struct {
 	ObjectVersion   core.ObjectVersion
 	Relationships   []core.Relationship
 	CanonicalEvents []events.CanonicalEvent
-	AuditRecords    []events.AuditRecord
+	// Deprecated: audit records are not object content. The runtime no longer
+	// writes this field and leaves it empty in every record it returns; use
+	// Runtime.AuditRecords or Runtime.SetAuditSink.
+	AuditRecords []events.AuditRecord
 	// EXPERIMENTAL. Attributes is the Accepted
 	// Canonical State of an object, always a nonnil complete map when admitted.
 	// GovernanceReference is recorded at creation and never recomputed.
@@ -41,6 +44,7 @@ type MemoryStore struct {
 	seq      int64
 	auditSeq int64
 	imports  []ImportRecord
+	restored map[core.CanonicalIdentity]bool // stored by CommitImport
 }
 
 // ImportRecord is Operational Metadata about one new-target interchange
@@ -98,13 +102,25 @@ func (s *MemoryStore) CommitImport(records []*ObjectRecord, rec ImportRecord) er
 			r.CanonicalEvents[i].Sequence = s.seq
 		}
 	}
+	if s.restored == nil {
+		s.restored = make(map[core.CanonicalIdentity]bool, len(owned))
+	}
 	for _, r := range owned {
 		s.objects[r.CanonicalID] = r
+		s.restored[r.CanonicalID] = true
 	}
 	rec.Identities = slices.Clone(rec.Identities)
 	rec.EvidenceNotes = slices.Clone(rec.EvidenceNotes)
 	s.imports = append(s.imports, rec)
 	return nil
+}
+
+// Restored reports whether the object with this identity was stored by
+// CommitImport. A later Put for the identity does not change that.
+func (s *MemoryStore) Restored(id core.CanonicalIdentity) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.restored[id]
 }
 
 // Imports returns the import provenance records in commit order.

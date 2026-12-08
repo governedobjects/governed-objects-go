@@ -190,6 +190,18 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+// brief is v as a refusal message shows it: a list or object is named, not
+// repeated, so that a refusal is not as large as the text it refuses.
+func brief(v interface{}) interface{} {
+	switch v.(type) {
+	case obj:
+		return "(an object)"
+	case []interface{}:
+		return "(a list)"
+	}
+	return v
+}
+
 func nonEmptyString(v interface{}, where, identity string, position int) (string, *runtime.ImportRefusal) {
 	s, ok := v.(string)
 	if !ok || s == "" {
@@ -275,7 +287,7 @@ func decodeState(v interface{}, where, identity string, position int) (map[strin
 func decodeToken(v interface{}, where, identity string, position int) (string, *runtime.ImportRefusal) {
 	s, ok := v.(string)
 	if !ok || s == "" {
-		return "", malformed(identity, position, "%s %v is not an opaque string token (never coerced)", where, v)
+		return "", malformed(identity, position, "%s %v is not an opaque string token (never coerced)", where, brief(v))
 	}
 	return s, nil
 }
@@ -302,7 +314,7 @@ func decodeEntry(v interface{}, identity string, index int) (runtime.ImportEntry
 	effect, _ := raw["effect"].(string)
 	want, known := effectContent[effect]
 	if !known {
-		return runtime.ImportEntry{}, malformed(identity, position, "%s.effect %v is not a known effect kind", where, raw["effect"])
+		return runtime.ImportEntry{}, malformed(identity, position, "%s.effect %v is not a known effect kind", where, brief(raw["effect"]))
 	}
 	for _, k := range entryContent {
 		_, has := raw[k]
@@ -448,8 +460,34 @@ func sameSet[K comparable](declared []K, actual map[K]bool) bool {
 	return len(seen) == len(actual)
 }
 
-// DecodeArtifact decodes artifact JSON text into a semantic import bundle.
+// DecodeArtifact decodes artifact JSON text into a semantic import bundle under
+// the default limits; use DecodeArtifactWithin to apply a host's. Text that is
+// not valid UTF-8, or that escapes half of a surrogate pair, is refused.
+//
+// Decoding is not an authorized operation: it takes no actor. A host should
+// authorize whoever supplies untrusted text before decoding it.
 func DecodeArtifact(data []byte) (*runtime.ImportBundle, *runtime.ImportRefusal) {
+	return DecodeArtifactWithin(data, runtime.DefaultImportLimits())
+}
+
+// DecodeArtifactWithin is DecodeArtifact under the host's limits, normally
+// those of the receiving runtime (Runtime.ImportLimits). MaxBundleBytes (the
+// length of the text), MaxArtifactValues, MaxArtifactContainers and
+// MaxArtifactDepth apply to artifact text, and are checked before anything is
+// built from it; zero or less selects
+// the default. Runtime.ImportBundle applies the other limits to the result.
+func DecodeArtifactWithin(data []byte, limits runtime.ImportLimits) (*runtime.ImportBundle, *runtime.ImportRefusal) {
+	limits = limits.WithDefaults()
+	if len(data) > limits.MaxBundleBytes {
+		return nil, &runtime.ImportRefusal{Code: runtime.ImportLimitExceeded,
+			Message: fmt.Sprintf("artifact is %d bytes; MaxBundleBytes is %d%s", len(data), limits.MaxBundleBytes, raiseHint)}
+	}
+	if refusal := checkShape(data, limits); refusal != nil {
+		return nil, refusal
+	}
+	if problem := checkText(data); problem != "" {
+		return nil, malformed("", 0, "%s", problem)
+	}
 	if err := checkDuplicateMembers(data); err != nil {
 		return nil, malformed("", 0, "unparseable JSON: %v", err)
 	}
@@ -467,7 +505,7 @@ func DecodeArtifact(data []byte) (*runtime.ImportBundle, *runtime.ImportRefusal)
 	rev, _ := manifest["artifact_revision"].(string)
 	contract, known := artifactContracts[rev]
 	if manifest == nil || !known {
-		return nil, &runtime.ImportRefusal{Code: runtime.ImportUnsupportedArtifactRevision, Message: fmt.Sprintf("artifact revision %v is not %q or %q", manifest["artifact_revision"], ArtifactRevisionV1, ArtifactRevisionV2)}
+		return nil, &runtime.ImportRefusal{Code: runtime.ImportUnsupportedArtifactRevision, Message: fmt.Sprintf("artifact revision %v is not %q or %q", brief(manifest["artifact_revision"]), ArtifactRevisionV1, ArtifactRevisionV2)}
 	}
 	if _, ok := top["objects"]; !ok {
 		return nil, malformed("", 0, "bundle: required member 'objects' missing")
@@ -497,7 +535,7 @@ func DecodeArtifact(data []byte) (*runtime.ImportBundle, *runtime.ImportRefusal)
 	}
 	if !ok || *b.SpecRevision != contract.specRevision {
 		return nil, &runtime.ImportRefusal{Code: runtime.ImportUnsupportedSpecRevision,
-			Message: fmt.Sprintf("specification revision %v is not %q, the only revision %s carries", sr, contract.specRevision, rev)}
+			Message: fmt.Sprintf("specification revision %v is not %q, the only revision %s carries", brief(sr), contract.specRevision, rev)}
 	}
 	var ref *runtime.ImportRefusal
 	if b.HistoryCompleteness, ref = nonEmptyString(manifest["history_completeness"], "manifest.history_completeness", "", 0); ref != nil {

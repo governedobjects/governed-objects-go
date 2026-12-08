@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Brafford Labs, LLC
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The module and its adapter use only the standard library: nothing is fetched.
+  GOTOOLCHAIN: local
+  GOPROXY: "off"
+  GOWORK: "off"
+  # The published conformance suite the README claim refers to. Update the tag, the
+  # commit and the claim in README.md together.
+  SUITE_TAG: v0.3.0
+  SUITE_COMMIT: 45ae7b04792854f6fc3f4d696e1aa47596275749
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Build, test and conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Runs the conformance suite and reads the README.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        run: |
+          go version
+          go build ./...
+          (cd conformance-adapter && go build -o "$RUNNER_TEMP/adapter-build" .)
+
+      - name: Vet
+        run: |
+          go vet ./...
+          (cd conformance-adapter && go vet ./...)
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt would change:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # The cost tests (TestP11...) compare bytes allocated and work counted, not
+      # elapsed time, so they run here like any other test.
+      - name: Test
+        run: |
+          go test -count=1 ./...
+          (cd conformance-adapter && go test -count=1 ./...)
+
+      - name: Test with the race detector
+        run: |
+          go test -count=1 -race ./...
+          (cd conformance-adapter && go test -count=1 -race ./...)
+
+      - name: README quick start
+        run: |
+          dir="$RUNNER_TEMP/quickstart"
+          mkdir -p "$dir"
+          python -I - README.md "$dir" <<'PY'
+          import pathlib, re, sys
+          readme, out = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), pathlib.Path(sys.argv[2])
+          code = re.search(r"^## Example$.*?^```go\n(.*?)^```$", readme, re.M | re.S).group(1)
+          lines = [line.strip() for line in code.splitlines()]
+          expected = [after[3:] for line, after in zip(lines, lines[1:])
+                      if line.startswith("fmt.Println(") and after.startswith("// ")]
+          assert expected, "the example states no expected output"
+          (out / "main.go").write_text(code, encoding="utf-8")
+          (out / "expected.txt").write_text("".join(e + "\n" for e in expected), encoding="utf-8")
+          PY
+          cd "$dir"
+          module=github.com/governedobjects/governed-objects-go
+          go mod init quickstart
+          go mod edit -require="$module@v0.0.0" -replace="$module=$GITHUB_WORKSPACE"
+          go run . | tee actual.txt
+          diff -u expected.txt actual.txt
+
+      - name: Fetch the published conformance suite
+        run: |
+          git clone --depth 1 --branch "$SUITE_TAG" \
+            https://github.com/governedobjects/governed-objects-conformance "$RUNNER_TEMP/suite"
+          test "$(git -C "$RUNNER_TEMP/suite" rev-parse HEAD)" = "$SUITE_COMMIT"
+
+      - name: Conformance run; the README claim holds
+        run: |
+          results="$RUNNER_TEMP/results"
+          (
+            cd "$RUNNER_TEMP/suite"
+            python -B -m runner --adapter-command "'$GITHUB_WORKSPACE/conformance-adapter/launch.sh'" --output-dir "$results"
+            python -B -m runner --verify-bundle "$results"
+          )
+          python -I - README.md "$results/results-bundle.json" <<'PY'
+          import json, re, sys
+          readme = open(sys.argv[1], encoding="utf-8").read()
+          bundle = json.load(open(sys.argv[2], encoding="utf-8"))
+          def flat(text):
+              return " ".join(text.replace("`", "").split())
+          quotes = [flat(re.sub(r"^> ?", "", block, flags=re.M))
+                    for block in re.findall(r"(?:^>.*\n)+", readme, re.M)]
+          claims = [q for q in quotes if "passes the Governed Objects Conformance Suite" in q]
+          assert len(claims) == 1, f"expected one claim quoted in the README, found {len(claims)}"
+          if not bundle["claim_supporting"]:
+              raise SystemExit(f"the run supports no claim: {bundle['claim_support_blockers']}")
+          actual = flat(bundle["claim_text"])
+          if actual != claims[0]:
+              raise SystemExit(f"claim differs\nREADME: {claims[0]}\nrun:    {actual}")
+          print(actual)
+          PY

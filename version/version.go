@@ -9,4 +9,4 @@ package version
 const Name = "governed-objects-go"
 
 // Version is the implementation version. A release tag must equal "v" + Version.
-const Version = "0.2.1"
+const Version = "0.3.0"
